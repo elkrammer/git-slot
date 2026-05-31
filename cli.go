@@ -83,6 +83,24 @@ func Clone(args []string) error {
 		return fmt.Errorf("create worktree failed: %w", err)
 	}
 
+	// set upstream tracking for the default branch
+	// (run from worktree so git resolves config correctly)
+	_, err = RunGit(worktreePath, "config", "branch."+defaultBranch+".remote", "origin")
+	if err != nil {
+		return fmt.Errorf("set upstream remote: %w", err)
+	}
+	_, err = RunGit(worktreePath, "config", "branch."+defaultBranch+".merge", "refs/heads/"+defaultBranch)
+	if err != nil {
+		return fmt.Errorf("set upstream merge: %w", err)
+	}
+
+	// create origin/<branch> ref so upstream is not "gone" (no network needed —
+	// bare clone already has it at refs/heads/<branch>)
+	_, err = RunGit(worktreePath, "update-ref", "refs/remotes/origin/"+defaultBranch, defaultBranch)
+	if err != nil {
+		return fmt.Errorf("create remote tracking ref: %w", err)
+	}
+
 	fmt.Println(worktreePath)
 	return nil
 }
