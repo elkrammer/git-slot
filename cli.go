@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 func Usage() {
@@ -165,21 +166,18 @@ func Pull(args []string) error {
 			return fmt.Errorf("fetch origin failed: %w", err)
 		}
 
-		// get branch list
-		out, err := RunGit(r.GitDir, "--git-dir="+r.GitDir, "ls-remote", "--heads", "origin")
+		// read branch list from local refs (no network — refs exist after fetch)
+		out, err := RunGit(r.GitDir, "--git-dir="+r.GitDir, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/")
 		if err != nil {
 			return fmt.Errorf("list branches failed: %w", err)
 		}
 
-		// parse branches
+		// parse branches — strip "origin/" prefix
 		var branches []string
 		for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 {
-				continue
-			}
-			branchName := strings.TrimPrefix(fields[1], "refs/heads/")
-			if branchName != "" {
+			line = strings.TrimSpace(line)
+			branchName := strings.TrimPrefix(line, "origin/")
+			if branchName != "" && branchName != "HEAD" {
 				branches = append(branches, branchName)
 			}
 		}
@@ -210,11 +208,7 @@ func Pull(args []string) error {
 	// create worktree
 	worktreePath := r.WorktreePath(branch)
 
-	// fetch the specific branch first so origin/<branch> exists as remote tracking ref
-	_, err = RunGit(r.GitDir, "--git-dir="+r.GitDir, "fetch", "origin", "refs/heads/"+branch+":refs/remotes/origin/"+branch)
-	if err != nil {
-		return fmt.Errorf("fetch failed: %w", err)
-	}
+	// origin/<branch> ref already exists from the initial fetch — no second fetch needed
 
 	_, err = RunGit(r.GitDir, "--git-dir="+r.GitDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	branchExists := err == nil
@@ -262,9 +256,19 @@ func List() error {
 			continue
 		}
 		wt.isCurrent = wt.path == cwd
-		wt.status = getWorktreeStatus(wt.path, wt.branch)
 		active = append(active, wt)
 	}
+
+	// check status in parallel
+	var wg sync.WaitGroup
+	for i := range active {
+		wg.Add(1)
+		go func(wt *worktreeInfo) {
+			defer wg.Done()
+			wt.status = getWorktreeStatus(wt.path, wt.branch)
+		}(&active[i])
+	}
+	wg.Wait()
 
 	renderWorktreeList(active)
 	return nil
