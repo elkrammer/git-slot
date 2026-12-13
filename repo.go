@@ -37,11 +37,7 @@ func ResolveRepo() (*RepoInfo, error) {
 		if err == nil {
 			if info.IsDir() {
 				// found .git/ directory, check if bare
-				isBare, err := isBareRepo(gitDot)
-				if err != nil {
-					return nil, err
-				}
-				if isBare {
+				if isBareRepo(gitDot) {
 					return &RepoInfo{
 						Root:       dir,
 						GitDir:     gitDot,
@@ -68,44 +64,29 @@ func ResolveRepo() (*RepoInfo, error) {
 		// scan for bare repo directories
 		entries, err := os.ReadDir(dir)
 		if err == nil {
+			// the bare repo in a git-slot layout is always <name>.git/, so only directories with that suffix are worth probing
 			var bareCandidates []string
 			for _, entry := range entries {
-				if entry.IsDir() {
-					candidate := filepath.Join(dir, entry.Name())
-					isBare, err := isBareRepo(candidate)
-					if err != nil {
-						return nil, err
-					}
-					if isBare {
-						bareCandidates = append(bareCandidates, candidate)
-					}
+				if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".git") {
+					continue
+				}
+				candidate := filepath.Join(dir, entry.Name())
+				if isBareRepo(candidate) {
+					bareCandidates = append(bareCandidates, candidate)
 				}
 			}
 
-			if len(bareCandidates) == 1 {
+			switch len(bareCandidates) {
+			case 1:
 				return &RepoInfo{
 					Root:       dir,
 					GitDir:     bareCandidates[0],
 					IsBare:     true,
 					CurrentDir: cwd,
 				}, nil
-			}
-			if len(bareCandidates) > 1 {
-				// prefer *.git/ directories
-				var gitCandidates []string
-				for _, c := range bareCandidates {
-					if strings.HasSuffix(filepath.Base(c), ".git") {
-						gitCandidates = append(gitCandidates, c)
-					}
-				}
-				if len(gitCandidates) == 1 {
-					return &RepoInfo{
-						Root:       dir,
-						GitDir:     gitCandidates[0],
-						IsBare:     true,
-						CurrentDir: cwd,
-					}, nil
-				}
+			case 0:
+				// keep walking up
+			default:
 				return nil, fmt.Errorf("multiple bare repos found in %s: %v", dir, bareCandidates)
 			}
 		}
@@ -128,18 +109,18 @@ func (r *RepoInfo) WorktreePath(branch string) string {
 	return filepath.Join(r.Root, flattenBranch(branch))
 }
 
-func isBareRepo(gitDir string) (bool, error) {
+// isBareRepo reports whether gitDir (a directory containing a config file)
+// is a bare repository. Every non-zero git exit means "not bare", never a
+// fatal error: exit 1 is a missing config file or an unset core.bare, while
+// exit 128 is a config file that is not git config at all
+// probing a candidate must never abort the upward walk.
+func isBareRepo(gitDir string) bool {
 	configPath := filepath.Join(gitDir, "config")
-	cmd := exec.Command("git", "config", "--file", configPath, "--get", "core.bare")
-	out, err := cmd.CombinedOutput()
+	out, err := exec.Command("git", "config", "--file", configPath, "--get", "core.bare").CombinedOutput()
 	if err != nil {
-		// assume this repo is not bare
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
-			return false, nil
-		}
-		return false, fmt.Errorf("checking if %s is bare: %w\n%s", gitDir, err, strings.TrimSpace(string(out)))
+		return false
 	}
-	return strings.TrimSpace(string(out)) == "true", nil
+	return strings.TrimSpace(string(out)) == "true"
 }
 
 func readWorktreeGitdir(path string) (string, error) {
